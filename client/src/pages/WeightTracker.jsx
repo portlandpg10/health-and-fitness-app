@@ -10,6 +10,30 @@ import {
   Legend,
 } from 'recharts';
 const API = '/api';
+const TREND_PRESETS = [30, 90, 180];
+
+function formatLocalDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${dd}`;
+}
+
+function todayLocal() {
+  return formatLocalDate(new Date());
+}
+
+function addDays(iso, days) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return formatLocalDate(dt);
+}
+
+function lastNDaysRange(days) {
+  const end = todayLocal();
+  return { start: addDays(end, -(days - 1)), end };
+}
 
 function csvCell(value) {
   if (value == null || value === '') return '';
@@ -65,14 +89,6 @@ export default function WeightTracker() {
   const [model, setModel] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const todayLocal = () => {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${dd}`;
-  };
-
   const [form, setForm] = useState({
     date: todayLocal(),
     steps: 10,
@@ -82,6 +98,7 @@ export default function WeightTracker() {
     leftThigh: '',
     rightThigh: '',
   });
+  const [chartRange, setChartRange] = useState(() => lastNDaysRange(90));
 
   const formDefaultsForDate = (date) => ({
     date,
@@ -151,11 +168,38 @@ export default function WeightTracker() {
   const stepsOptions = Array.from({ length: 51 }, (_, i) => i);
   const caloriesOptions = Array.from({ length: 21 }, (_, i) => i); // 0–20 → 0–2000 cal
 
-  const chartData = entries.slice().reverse().map(e => ({
-    date: e.date,
-    net_burn: (e.steps / 1000) - (e.bad_calories / 100),
-    weight: e.weight,
-  }));
+  const applyTrendPreset = (days) => setChartRange(lastNDaysRange(days));
+
+  const setChartStart = (value) => {
+    if (!value) return;
+    setChartRange((r) => ({
+      start: value,
+      end: r.end < value ? value : r.end,
+    }));
+  };
+
+  const setChartEnd = (value) => {
+    if (!value) return;
+    setChartRange((r) => ({
+      start: r.start > value ? value : r.start,
+      end: value,
+    }));
+  };
+
+  const activeTrendPreset = TREND_PRESETS.find((days) => {
+    const range = lastNDaysRange(days);
+    return range.start === chartRange.start && range.end === chartRange.end;
+  }) ?? null;
+
+  const chartData = entries
+    .filter((e) => e.date >= chartRange.start && e.date <= chartRange.end)
+    .slice()
+    .reverse()
+    .map((e) => ({
+      date: e.date,
+      net_burn: (e.steps / 1000) - (e.bad_calories / 100),
+      weight: e.weight,
+    }));
 
   const RECENT_MOBILE_COUNT = 7;
   const recentMobileEntries = entries.slice(0, RECENT_MOBILE_COUNT);
@@ -369,37 +413,90 @@ export default function WeightTracker() {
             </div>
           </div>
 
-          {chartData.length > 0 && (
+          {entries.length > 0 && (
             <div className="bg-white rounded-xl shadow p-4">
-              <h2 className="font-semibold text-slate-700 mb-4">Trends</h2>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="date" />
-                    <YAxis yAxisId="left" />
-                    <YAxis
-                      yAxisId="right"
-                      orientation="right"
-                      domain={[170, 190]}
-                      allowDataOverflow
-                    />
-                    <Tooltip />
-                    <Legend />
-                    <Line yAxisId="left" type="monotone" dataKey="net_burn" stroke="#3b82f6" name="Net Burn" dot={false} />
-                    <Line
-                      yAxisId="right"
-                      type="monotone"
-                      dataKey="weight"
-                      name="Weight (lbs)"
-                      stroke="#10b981"
-                      strokeWidth={0}
-                      dot={{ r: 4, fill: '#10b981' }}
-                      activeDot={{ r: 6 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+              <div className="flex flex-col gap-3 mb-4 lg:flex-row lg:items-end lg:justify-between">
+                <h2 className="font-semibold text-slate-700">Trends</h2>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:flex-wrap">
+                  <div className="flex gap-2">
+                    {TREND_PRESETS.map((days) => {
+                      const active = activeTrendPreset === days;
+                      return (
+                        <button
+                          key={days}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => applyTrendPreset(days)}
+                          className={`px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap ${
+                            active
+                              ? 'bg-slate-800 text-white'
+                              : 'border border-slate-300 text-slate-700 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          Last {days}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex gap-2">
+                    <div>
+                      <label htmlFor="trend-start" className="block text-xs text-slate-500 mb-1">Start</label>
+                      <input
+                        id="trend-start"
+                        type="date"
+                        value={chartRange.start}
+                        max={chartRange.end}
+                        onChange={(e) => setChartStart(e.target.value)}
+                        className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="trend-end" className="block text-xs text-slate-500 mb-1">End</label>
+                      <input
+                        id="trend-end"
+                        type="date"
+                        value={chartRange.end}
+                        min={chartRange.start}
+                        max={todayLocal()}
+                        onChange={(e) => setChartEnd(e.target.value)}
+                        className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
+              {chartData.length > 0 ? (
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="date" />
+                      <YAxis yAxisId="left" />
+                      <YAxis
+                        yAxisId="right"
+                        orientation="right"
+                        domain={[170, 190]}
+                        allowDataOverflow
+                      />
+                      <Tooltip />
+                      <Legend />
+                      <Line yAxisId="left" type="monotone" dataKey="net_burn" stroke="#3b82f6" name="Net Burn" dot={false} />
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="weight"
+                        name="Weight (lbs)"
+                        stroke="#10b981"
+                        strokeWidth={0}
+                        dot={{ r: 4, fill: '#10b981' }}
+                        activeDot={{ r: 6 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <p className="text-sm text-slate-500 py-10 text-center">No entries in this date range.</p>
+              )}
             </div>
           )}
 
