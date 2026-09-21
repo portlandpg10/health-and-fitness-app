@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
-  LineChart,
   Line,
   XAxis,
   YAxis,
@@ -8,9 +7,13 @@ import {
   Tooltip,
   ResponsiveContainer,
   Legend,
+  ReferenceLine,
+  ComposedChart,
+  Scatter,
 } from 'recharts';
 const API = '/api';
 const TREND_PRESETS = [30, 90, 180];
+const NET_BURN_TARGET = 10;
 
 function formatLocalDate(d) {
   const y = d.getFullYear();
@@ -34,6 +37,149 @@ function lastNDaysRange(days) {
   const end = todayLocal();
   return { start: addDays(end, -(days - 1)), end };
 }
+
+function parseLocalDate(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function formatTickDate(iso) {
+  if (!iso) return '';
+  return parseLocalDate(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function daysInclusive(start, end) {
+  const ms = parseLocalDate(end) - parseLocalDate(start);
+  return Math.round(ms / 86400000) + 1;
+}
+
+function eachDate(start, end) {
+  const dates = [];
+  if (!start || !end || start > end) return dates;
+  for (let d = start; d <= end; d = addDays(d, 1)) dates.push(d);
+  return dates;
+}
+
+function trendTicks(start, end) {
+  const n = daysInclusive(start, end);
+  const step = n <= 40 ? 7 : n <= 100 ? 14 : 30;
+  const ticks = [];
+  for (let d = start; d <= end; d = addDays(d, step)) ticks.push(d);
+  if (ticks.length && ticks[ticks.length - 1] !== end) ticks.push(end);
+  return ticks;
+}
+
+function numericOrNull(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isNaN(n) ? null : n;
+}
+
+function buildTrendSeries(entries, start, end) {
+  const byDate = new Map(entries.map((e) => [e.date, e]));
+  const weightByDate = new Map();
+  for (const e of entries) {
+    const w = numericOrNull(e.weight);
+    if (w != null) weightByDate.set(e.date, w);
+  }
+
+  return eachDate(start, end).map((date) => {
+    const e = byDate.get(date);
+    const weight = e ? numericOrNull(e.weight) : null;
+    const net_burn = e ? (e.steps / 1000) - (e.bad_calories / 100) : null;
+
+    let maSum = 0;
+    let maCount = 0;
+    for (let i = -6; i <= 0; i += 1) {
+      const w = weightByDate.get(addDays(date, i));
+      if (w != null) {
+        maSum += w;
+        maCount += 1;
+      }
+    }
+
+    return {
+      date,
+      net_burn,
+      weight,
+      weight_ma7: maCount ? maSum / maCount : null,
+      logged: Boolean(e),
+    };
+  });
+}
+
+function trendSummary(series) {
+  const netVals = series.map((d) => d.net_burn).filter((v) => v != null);
+  const weights = series.filter((d) => d.weight != null);
+  const avgNet = netVals.length
+    ? netVals.reduce((a, b) => a + b, 0) / netVals.length
+    : null;
+  const firstW = weights[0]?.weight ?? null;
+  const lastW = weights[weights.length - 1]?.weight ?? null;
+  return {
+    avgNet,
+    firstW,
+    lastW,
+    delta: firstW != null && lastW != null ? lastW - firstW : null,
+    logged: series.filter((d) => d.logged).length,
+  };
+}
+
+function formatDelta(delta) {
+  if (delta == null) return null;
+  const sign = delta > 0 ? '+' : '';
+  return `${sign}${delta.toFixed(1)}`;
+}
+
+function formatTrendSummary(summary) {
+  const parts = [];
+  if (summary.avgNet != null) parts.push(`Avg net burn ${summary.avgNet.toFixed(1)}`);
+  if (summary.firstW != null && summary.lastW != null) {
+    parts.push(
+      `Weight ${summary.firstW.toFixed(1)} → ${summary.lastW.toFixed(1)} (${formatDelta(summary.delta)})`
+    );
+  } else {
+    parts.push('No weigh-ins');
+  }
+  const dayLabel = summary.logged === 1 ? 'day' : 'days';
+  parts.push(`${summary.logged} ${dayLabel} logged`);
+  return parts.join(' · ');
+}
+
+function paddedDomain(values, pad = 2) {
+  const nums = values.filter((v) => v != null && !Number.isNaN(v));
+  if (!nums.length) return [0, 1];
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  if (min === max) return [min - pad, max + pad];
+  return [Math.floor(min - pad), Math.ceil(max + pad)];
+}
+
+function fmtNum(value, digits = 1) {
+  if (value == null || Number.isNaN(value)) return '—';
+  return Number(value).toFixed(digits);
+}
+
+function TrendTooltip({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg shadow-sm px-3 py-2 text-sm">
+      <p className="font-medium text-slate-800 mb-1">{formatTickDate(label)}</p>
+      <p className="text-blue-600">Net burn: {fmtNum(row.net_burn)}</p>
+      <p className="text-emerald-600">
+        Weight: {row.weight != null ? `${fmtNum(row.weight)} lbs` : '—'}
+      </p>
+      {row.weight_ma7 != null && (
+        <p className="text-slate-500">7-day avg: {fmtNum(row.weight_ma7)} lbs</p>
+      )}
+    </div>
+  );
+}
+
+const TREND_CHART_MARGIN = { top: 8, right: 16, left: 4, bottom: 0 };
+const TREND_Y_WIDTH = 40;
 
 function csvCell(value) {
   if (value == null || value === '') return '';
@@ -191,15 +337,27 @@ export default function WeightTracker() {
     return range.start === chartRange.start && range.end === chartRange.end;
   }) ?? null;
 
-  const chartData = entries
-    .filter((e) => e.date >= chartRange.start && e.date <= chartRange.end)
-    .slice()
-    .reverse()
-    .map((e) => ({
-      date: e.date,
-      net_burn: (e.steps / 1000) - (e.bad_calories / 100),
-      weight: e.weight,
-    }));
+  const trendSeries = useMemo(
+    () => buildTrendSeries(entries, chartRange.start, chartRange.end),
+    [entries, chartRange.start, chartRange.end]
+  );
+  const trendStats = useMemo(() => trendSummary(trendSeries), [trendSeries]);
+  const trendTickMarks = useMemo(
+    () => trendTicks(chartRange.start, chartRange.end),
+    [chartRange.start, chartRange.end]
+  );
+  const weightDomain = useMemo(
+    () => paddedDomain(trendSeries.flatMap((d) => [d.weight, d.weight_ma7])),
+    [trendSeries]
+  );
+  const netBurnDomain = useMemo(() => {
+    const vals = trendSeries.map((d) => d.net_burn).filter((v) => v != null);
+    if (!vals.length) return [0, NET_BURN_TARGET + 1];
+    const min = Math.min(0, ...vals);
+    const max = Math.max(NET_BURN_TARGET, ...vals);
+    return [min, Math.ceil(max + 1)];
+  }, [trendSeries]);
+  const hasTrendData = trendStats.logged > 0;
 
   const RECENT_MOBILE_COUNT = 7;
   const recentMobileEntries = entries.slice(0, RECENT_MOBILE_COUNT);
@@ -465,34 +623,99 @@ export default function WeightTracker() {
                   </div>
                 </div>
               </div>
-              {chartData.length > 0 ? (
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="date" />
-                      <YAxis yAxisId="left" />
-                      <YAxis
-                        yAxisId="right"
-                        orientation="right"
-                        domain={[170, 190]}
-                        allowDataOverflow
-                      />
-                      <Tooltip />
-                      <Legend />
-                      <Line yAxisId="left" type="monotone" dataKey="net_burn" stroke="#3b82f6" name="Net Burn" dot={false} />
-                      <Line
-                        yAxisId="right"
-                        type="monotone"
-                        dataKey="weight"
-                        name="Weight (lbs)"
-                        stroke="#10b981"
-                        strokeWidth={0}
-                        dot={{ r: 4, fill: '#10b981' }}
-                        activeDot={{ r: 6 }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
+              {hasTrendData ? (
+                <div className="space-y-4">
+                  <p className="text-sm text-slate-500">{formatTrendSummary(trendStats)}</p>
+                  <div>
+                    <p className="text-sm font-medium text-slate-600 mb-1">Net burn</p>
+                    <div className="h-56">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={trendSeries} syncId="body-trends" margin={TREND_CHART_MARGIN}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis
+                            dataKey="date"
+                            ticks={trendTickMarks}
+                            interval={0}
+                            tick={false}
+                            axisLine={false}
+                            tickLine={false}
+                            height={8}
+                          />
+                          <YAxis
+                            width={TREND_Y_WIDTH}
+                            domain={netBurnDomain}
+                            tick={{ fontSize: 11, fill: '#64748b' }}
+                            allowDecimals={false}
+                          />
+                          <Tooltip content={<TrendTooltip />} />
+                          <ReferenceLine
+                            y={NET_BURN_TARGET}
+                            stroke="#64748b"
+                            strokeWidth={2}
+                            strokeDasharray="4 4"
+                            label={{
+                              value: 'Target',
+                              position: 'insideTopRight',
+                              fill: '#64748b',
+                              fontSize: 11,
+                            }}
+                          />
+                          <Scatter
+                            dataKey="net_burn"
+                            name="Net burn"
+                            fill="#3b82f6"
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-sm font-medium text-slate-600 mb-1">Weight (lbs)</p>
+                    {trendStats.firstW != null ? (
+                    <div className="h-56">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart
+                          data={trendSeries}
+                          syncId="body-trends"
+                          margin={{ ...TREND_CHART_MARGIN, bottom: 8 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis
+                            dataKey="date"
+                            ticks={trendTickMarks}
+                            interval={0}
+                            tickFormatter={formatTickDate}
+                            tick={{ fontSize: 11, fill: '#64748b' }}
+                          />
+                          <YAxis
+                            width={TREND_Y_WIDTH}
+                            domain={weightDomain}
+                            tick={{ fontSize: 11, fill: '#64748b' }}
+                            tickFormatter={(v) => Number(v).toFixed(0)}
+                          />
+                          <Tooltip content={<TrendTooltip />} />
+                          <Legend />
+                          <Line
+                            type="linear"
+                            dataKey="weight_ma7"
+                            name="7-day avg"
+                            stroke="#059669"
+                            strokeWidth={2}
+                            dot={false}
+                            connectNulls={false}
+                          />
+                          <Scatter
+                            dataKey="weight"
+                            name="Weight"
+                            fill="#10b981"
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                    ) : (
+                      <p className="text-sm text-slate-400 py-8 text-center">No weigh-ins in this date range.</p>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <p className="text-sm text-slate-500 py-10 text-center">No entries in this date range.</p>
