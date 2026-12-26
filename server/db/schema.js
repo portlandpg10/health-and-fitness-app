@@ -18,6 +18,7 @@ db.exec(`
     steps INTEGER NOT NULL DEFAULT 0,
     bad_calories INTEGER NOT NULL DEFAULT 0,
     weight REAL,
+    drinks REAL,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -62,4 +63,7 @@ db.exec(`
 const cols = db.pragma('table_info(daily_entries)').map(c => c.name);
 if (!cols.includes('measurements')) {
   db.exec('ALTER TABLE daily_entries ADD COLUMN measurements REAL');
+}
+if (!cols.includes('drinks')) {
+  db.exec('ALTER TABLE daily_entries ADD COLUMN drinks REAL');
 }

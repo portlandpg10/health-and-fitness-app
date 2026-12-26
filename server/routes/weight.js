@@ -56,15 +56,22 @@ router.get('/', (req, res) => {
   res.json(rows);
 });
 
+function normalizeDrinks(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n * 2) / 2;
+}
+
 router.post('/', (req, res) => {
-  const { date, steps, bad_calories, weight, measurements } = req.body;
+  const { date, steps, bad_calories, weight, measurements, drinks } = req.body;
   if (!date) return res.status(400).json({ error: 'Date required' });
   const stmt = db.prepare(`
-    INSERT INTO daily_entries (date, steps, bad_calories, weight, measurements)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(date) DO UPDATE SET steps=excluded.steps, bad_calories=excluded.bad_calories, weight=excluded.weight, measurements=excluded.measurements
+    INSERT INTO daily_entries (date, steps, bad_calories, weight, measurements, drinks)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(date) DO UPDATE SET steps=excluded.steps, bad_calories=excluded.bad_calories, weight=excluded.weight, measurements=excluded.measurements, drinks=excluded.drinks
   `);
-  stmt.run(date, steps ?? 0, bad_calories ?? 0, weight ?? null, measurements ?? null);
+  stmt.run(date, steps ?? 0, bad_calories ?? 0, weight ?? null, measurements ?? null, normalizeDrinks(drinks));
   res.json({ success: true });
 });
 

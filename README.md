@@ -4,7 +4,7 @@ A full-stack health and fitness web app with weight tracking, workout creation (
 
 ## Features
 
-- **Weight Tracker**: Daily steps (1k increments), bad calories (100 increments), weight. Mobile-friendly form, desktop table/graphs, regression model.
+- **Weight Tracker**: Daily steps (1k increments), bad calories (100 increments), drinks (0.5 increments), weight. Mobile-friendly form, desktop table/graphs, regression model.
 - **Workout Creator**: Generate weekly workouts via LLM, edit on mobile, considers recent history.
 - **Single Workout Display**: TV-optimized view for gym (Roku browser).
 - **Current Lifts Display**: TV-optimized view of lift values.

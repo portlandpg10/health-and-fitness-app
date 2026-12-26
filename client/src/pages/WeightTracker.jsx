@@ -160,6 +160,138 @@ function fmtNum(value, digits = 1) {
   return Number(value).toFixed(digits);
 }
 
+function formatDrinks(value) {
+  const n = numericOrNull(value);
+  if (n == null) return '—';
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function snapDrinks(value) {
+  const n = numericOrNull(value);
+  if (n == null) return 0;
+  return Math.min(20, Math.max(0, Math.round(n * 2) / 2));
+}
+
+const KPI_WINDOW_DAYS = 7;
+const DRINKS_ALLOWANCE = 10;
+
+const KPI_METRICS = [
+  {
+    id: 'weight',
+    label: 'Weight',
+    pick: (entry) => numericOrNull(entry.weight),
+    format: (value) => value.toFixed(1),
+    higherIsBetter: false,
+  },
+  {
+    id: 'drinks',
+    label: 'Drinks',
+    pick: (entry) => numericOrNull(entry.drinks),
+    format: (value) => value.toFixed(1),
+    higherIsBetter: false,
+  },
+  {
+    id: 'waist',
+    label: 'Waist',
+    pick: (entry) => numericOrNull(entry.measurements),
+    format: (value) => value.toFixed(1),
+    higherIsBetter: false,
+  },
+];
+
+function averageOf(values) {
+  const nums = values.filter((value) => value != null && !Number.isNaN(value));
+  if (!nums.length) return null;
+  return nums.reduce((sum, value) => sum + value, 0) / nums.length;
+}
+
+function entriesBetween(entries, start, end) {
+  return entries.filter((entry) => entry.date >= start && entry.date <= end);
+}
+
+function buildWeekKpi(entries) {
+  if (!entries.length) return null;
+  const latest = entries.reduce((max, entry) => (entry.date > max ? entry.date : max), entries[0].date);
+  const currentEnd = latest;
+  const currentStart = addDays(latest, -(KPI_WINDOW_DAYS - 1));
+  const priorEnd = addDays(currentStart, -1);
+  const priorStart = addDays(priorEnd, -(KPI_WINDOW_DAYS - 1));
+  const currentEntries = entriesBetween(entries, currentStart, currentEnd);
+  const priorEntries = entriesBetween(entries, priorStart, priorEnd);
+
+  return {
+    currentStart,
+    currentEnd,
+    priorStart,
+    priorEnd,
+    metrics: KPI_METRICS.map((metric) => {
+      const current = averageOf(currentEntries.map(metric.pick));
+      const prior = averageOf(priorEntries.map(metric.pick));
+      const delta = current != null && prior != null ? current - prior : null;
+      return { ...metric, current, prior, delta };
+    }),
+  };
+}
+
+function formatAllowance(value) {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function kpiTrend(metric) {
+  if (metric.id === 'drinks') {
+    if (metric.current == null) return { text: 'No entries', tone: 'neutral' };
+    const remaining = DRINKS_ALLOWANCE - metric.current;
+    return {
+      text: `${formatAllowance(remaining)} remaining`,
+      tone: remaining < 0 ? 'bad' : 'neutral',
+    };
+  }
+  if (metric.current == null) return { text: 'No entries', tone: 'neutral' };
+  if (metric.prior == null || metric.delta == null) return { text: 'No prior week', tone: 'neutral' };
+  if (Math.abs(metric.delta) < 0.05) return { text: 'Flat vs prior week', tone: 'neutral' };
+  const improved = metric.higherIsBetter ? metric.delta > 0 : metric.delta < 0;
+  const arrow = metric.delta > 0 ? '↑' : '↓';
+  return {
+    text: `${arrow} ${metric.format(Math.abs(metric.delta))} vs ${metric.format(metric.prior)}`,
+    tone: improved ? 'good' : 'bad',
+  };
+}
+
+const KPI_TONE_CLASS = {
+  neutral: 'text-slate-500',
+  good: 'text-emerald-600',
+  bad: 'text-rose-600',
+};
+
+function WeekKpi({ kpi }) {
+  if (!kpi) return null;
+  return (
+    <section className="bg-white rounded-xl shadow p-4 space-y-3">
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+        <h2 className="font-semibold text-slate-700">7-day average</h2>
+        <p className="text-sm text-slate-500">
+          {formatTickDate(kpi.currentStart)} – {formatTickDate(kpi.currentEnd)}
+          <span className="text-slate-400"> · vs {formatTickDate(kpi.priorStart)} – {formatTickDate(kpi.priorEnd)}</span>
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {kpi.metrics.map((metric) => {
+          const trend = kpiTrend(metric);
+          return (
+            <div key={metric.id} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-3">
+              <p className="text-xs font-medium text-slate-500">{metric.label}</p>
+              <p className="mt-1 text-2xl font-semibold text-slate-800 tabular-nums">
+                {metric.current == null ? '—' : metric.format(metric.current)}
+              </p>
+              <p className={`mt-1 text-xs font-medium ${KPI_TONE_CLASS[trend.tone]}`}>{trend.text}</p>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function TrendTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
   const row = payload[0]?.payload;
@@ -194,6 +326,7 @@ function downloadBodyTrackerCsv(rows) {
     'date',
     'steps',
     'bad_calories',
+    'drinks',
     'weight',
     'measurements',
     'created_at',
@@ -210,6 +343,7 @@ function downloadBodyTrackerCsv(rows) {
         csvCell(e.date),
         csvCell(e.steps ?? 0),
         csvCell(e.bad_calories ?? 0),
+        csvCell(e.drinks ?? ''),
         csvCell(e.weight ?? ''),
         csvCell(e.measurements ?? ''),
         csvCell(e.created_at ?? ''),
@@ -239,10 +373,9 @@ export default function WeightTracker() {
     date: todayLocal(),
     steps: 10,
     bad_calories: 0,
+    drinks: 0,
     weight: '',
     waist: '',
-    leftThigh: '',
-    rightThigh: '',
   });
   const [chartRange, setChartRange] = useState(() => lastNDaysRange(90));
 
@@ -250,10 +383,9 @@ export default function WeightTracker() {
     date,
     steps: 10,
     bad_calories: 0,
+    drinks: 0,
     weight: '',
     waist: '',
-    leftThigh: '',
-    rightThigh: '',
   });
 
   const formFromEntry = (date, entry) => {
@@ -264,11 +396,9 @@ export default function WeightTracker() {
       date,
       steps: Math.min(50, Math.max(0, stepsK)),
       bad_calories: Math.min(20, Math.max(0, badUnits)),
+      drinks: snapDrinks(entry.drinks),
       weight: entry.weight != null && entry.weight !== '' ? String(entry.weight) : '',
-      // DB stores a single sum; only waist is filled so re-save keeps the same total
       waist: entry.measurements != null ? String(entry.measurements) : '',
-      leftThigh: '',
-      rightThigh: '',
     };
   };
 
@@ -289,12 +419,8 @@ export default function WeightTracker() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const waist = parseFloat(form.waist) || 0;
-    const leftThigh = parseFloat(form.leftThigh) || 0;
-    const rightThigh = parseFloat(form.rightThigh) || 0;
-    const measurementsSum = (waist || leftThigh || rightThigh)
-      ? waist + leftThigh + rightThigh
-      : null;
+    const waist = parseFloat(form.waist);
+    const measurements = Number.isFinite(waist) ? waist : null;
 
     await fetch(`${API}/weight`, {
       method: 'POST',
@@ -303,8 +429,9 @@ export default function WeightTracker() {
         date: form.date,
         steps: form.steps * 1000,
         bad_calories: form.bad_calories * 100,
+        drinks: snapDrinks(form.drinks),
         weight: form.weight ? parseFloat(form.weight) : null,
-        measurements: measurementsSum,
+        measurements,
       }),
     });
     const updated = await fetch(`${API}/weight`).then(r => r.json());
@@ -313,6 +440,7 @@ export default function WeightTracker() {
 
   const stepsOptions = Array.from({ length: 51 }, (_, i) => i);
   const caloriesOptions = Array.from({ length: 21 }, (_, i) => i); // 0–20 → 0–2000 cal
+  const drinksOptions = Array.from({ length: 41 }, (_, i) => i / 2); // 0–20 in 0.5 increments
 
   const applyTrendPreset = (days) => setChartRange(lastNDaysRange(days));
 
@@ -361,6 +489,7 @@ export default function WeightTracker() {
 
   const RECENT_MOBILE_COUNT = 7;
   const recentMobileEntries = entries.slice(0, RECENT_MOBILE_COUNT);
+  const weekKpi = useMemo(() => buildWeekKpi(entries), [entries]);
 
   const avgOf = (rows, pick) => {
     const vals = rows.map(pick).filter((v) => v != null && !Number.isNaN(v));
@@ -372,6 +501,7 @@ export default function WeightTracker() {
     ? {
         steps: avgOf(recentMobileEntries, (e) => e.steps / 1000),
         badCal: avgOf(recentMobileEntries, (e) => e.bad_calories / 100),
+        drinks: avgOf(recentMobileEntries, (e) => numericOrNull(e.drinks)),
         weight: avgOf(recentMobileEntries, (e) => (
           e.weight != null && e.weight !== '' ? Number(e.weight) : null
         )),
@@ -422,6 +552,18 @@ export default function WeightTracker() {
           </select>
         </div>
         <div>
+          <label className="block text-sm text-slate-600 mb-1">Drinks</label>
+          <select
+            value={form.drinks}
+            onChange={e => setForm(f => ({ ...f, drinks: +e.target.value }))}
+            className="w-full px-4 py-3 border border-slate-300 rounded-lg text-lg"
+          >
+            {drinksOptions.map(n => (
+              <option key={n} value={n}>{formatDrinks(n)}</option>
+            ))}
+          </select>
+        </div>
+        <div>
           <label className="block text-sm text-slate-600 mb-1">Weight (lbs)</label>
           <input
             type="number"
@@ -433,47 +575,22 @@ export default function WeightTracker() {
           />
         </div>
         <div>
-          <label className="block text-sm text-slate-600 mb-1">Measurements (in)</label>
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <input
-                type="number"
-                step="0.1"
-                value={form.waist}
-                onChange={e => setForm(f => ({ ...f, waist: e.target.value }))}
-                placeholder="Waist"
-                className="w-full px-3 py-3 border border-slate-300 rounded-lg text-center"
-              />
-              <p className="text-xs text-slate-400 text-center mt-1">Waist</p>
-            </div>
-            <div>
-              <input
-                type="number"
-                step="0.1"
-                value={form.leftThigh}
-                onChange={e => setForm(f => ({ ...f, leftThigh: e.target.value }))}
-                placeholder="L Thigh"
-                className="w-full px-3 py-3 border border-slate-300 rounded-lg text-center"
-              />
-              <p className="text-xs text-slate-400 text-center mt-1">Left Thigh</p>
-            </div>
-            <div>
-              <input
-                type="number"
-                step="0.1"
-                value={form.rightThigh}
-                onChange={e => setForm(f => ({ ...f, rightThigh: e.target.value }))}
-                placeholder="R Thigh"
-                className="w-full px-3 py-3 border border-slate-300 rounded-lg text-center"
-              />
-              <p className="text-xs text-slate-400 text-center mt-1">Right Thigh</p>
-            </div>
-          </div>
+          <label className="block text-sm text-slate-600 mb-1">Waist (in)</label>
+          <input
+            type="number"
+            step="0.1"
+            value={form.waist}
+            onChange={e => setForm(f => ({ ...f, waist: e.target.value }))}
+            placeholder="Optional"
+            className="w-full px-4 py-3 border border-slate-300 rounded-lg"
+          />
         </div>
         <button type="submit" className="w-full py-3 bg-slate-800 text-white rounded-lg font-medium hover:bg-slate-700">
           Save
         </button>
       </form>
+
+      <WeekKpi kpi={weekKpi} />
 
       {/* Mobile: last 7 entries with averages for confirmation */}
       {entries.length > 0 && (
@@ -489,12 +606,14 @@ export default function WeightTracker() {
               Export CSV
             </button>
           </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-slate-50">
               <tr>
                 <th className="text-left px-4 py-2 text-slate-500 font-medium">Date</th>
                 <th className="text-right px-4 py-2 text-slate-500 font-medium">Steps</th>
                 <th className="text-right px-4 py-2 text-slate-500 font-medium">Bad Cal</th>
+                <th className="text-right px-4 py-2 text-slate-500 font-medium">Drinks</th>
                 <th className="text-right px-4 py-2 text-slate-500 font-medium">Weight</th>
                 <th className="text-right px-4 py-2 text-slate-500 font-medium">Meas.</th>
               </tr>
@@ -510,6 +629,9 @@ export default function WeightTracker() {
                     {recentMobileAvg.badCal != null ? recentMobileAvg.badCal.toFixed(1) : '—'}
                   </td>
                   <td className="px-4 py-3 text-right">
+                    {recentMobileAvg.drinks != null ? recentMobileAvg.drinks.toFixed(1) : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-right">
                     {recentMobileAvg.weight != null ? recentMobileAvg.weight.toFixed(1) : '—'}
                   </td>
                   <td className="px-4 py-3 text-right">
@@ -522,12 +644,14 @@ export default function WeightTracker() {
                   <td className="px-4 py-3">{e.date}</td>
                   <td className="px-4 py-3 text-right">{(e.steps / 1000).toFixed(0)}k</td>
                   <td className="px-4 py-3 text-right">{e.bad_calories / 100}</td>
+                  <td className="px-4 py-3 text-right">{formatDrinks(e.drinks)}</td>
                   <td className="px-4 py-3 text-right">{e.weight ?? '—'}</td>
                   <td className="px-4 py-3 text-right">{e.measurements ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -552,6 +676,7 @@ export default function WeightTracker() {
                     <th className="text-left p-3">Date</th>
                     <th className="text-right p-3">Steps</th>
                     <th className="text-right p-3">Bad Cal</th>
+                    <th className="text-right p-3">Drinks</th>
                     <th className="text-right p-3">Weight</th>
                     <th className="text-right p-3">Measurements</th>
                   </tr>
@@ -562,6 +687,7 @@ export default function WeightTracker() {
                       <td className="p-3">{e.date}</td>
                       <td className="p-3 text-right">{(e.steps / 1000).toFixed(0)}k</td>
                       <td className="p-3 text-right">{e.bad_calories}</td>
+                      <td className="p-3 text-right">{formatDrinks(e.drinks)}</td>
                       <td className="p-3 text-right">{e.weight ?? '—'}</td>
                       <td className="p-3 text-right">{e.measurements ?? '—'}</td>
                     </tr>
