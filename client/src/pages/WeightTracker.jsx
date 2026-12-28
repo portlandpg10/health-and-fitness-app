@@ -187,7 +187,8 @@ const KPI_METRICS = [
     id: 'drinks',
     label: 'Drinks',
     pick: (entry) => numericOrNull(entry.drinks),
-    format: (value) => value.toFixed(1),
+    format: (value) => (Number.isInteger(value) ? String(value) : value.toFixed(1)),
+    aggregate: 'sum',
     higherIsBetter: false,
   },
   {
@@ -203,6 +204,17 @@ function averageOf(values) {
   const nums = values.filter((value) => value != null && !Number.isNaN(value));
   if (!nums.length) return null;
   return nums.reduce((sum, value) => sum + value, 0) / nums.length;
+}
+
+function sumOf(values) {
+  const nums = values.filter((value) => value != null && !Number.isNaN(value));
+  if (!nums.length) return null;
+  return nums.reduce((sum, value) => sum + value, 0);
+}
+
+function aggregateMetric(metric, entries) {
+  const values = entries.map(metric.pick);
+  return metric.aggregate === 'sum' ? sumOf(values) : averageOf(values);
 }
 
 function entriesBetween(entries, start, end) {
@@ -225,8 +237,8 @@ function buildWeekKpi(entries) {
     priorStart,
     priorEnd,
     metrics: KPI_METRICS.map((metric) => {
-      const current = averageOf(currentEntries.map(metric.pick));
-      const prior = averageOf(priorEntries.map(metric.pick));
+      const current = aggregateMetric(metric, currentEntries);
+      const prior = aggregateMetric(metric, priorEntries);
       const delta = current != null && prior != null ? current - prior : null;
       return { ...metric, current, prior, delta };
     }),
@@ -268,7 +280,7 @@ function WeekKpi({ kpi }) {
   return (
     <section className="bg-white rounded-xl shadow p-4 space-y-3">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-        <h2 className="font-semibold text-slate-700">7-day average</h2>
+        <h2 className="font-semibold text-slate-700">Last 7 days</h2>
         <p className="text-sm text-slate-500">
           {formatTickDate(kpi.currentStart)} – {formatTickDate(kpi.currentEnd)}
           <span className="text-slate-400"> · vs {formatTickDate(kpi.priorStart)} – {formatTickDate(kpi.priorEnd)}</span>
